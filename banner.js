@@ -1,4 +1,21 @@
 const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const fs = require('fs');
+
+async function loadBgSafe(source) {
+  if (!source) return null;
+  if (source.startsWith('http://') || source.startsWith('https://')) {
+    const res = await fetch(source, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const arrayBuffer = await res.arrayBuffer();
+    return await loadImage(Buffer.from(arrayBuffer));
+  }
+  if (fs.existsSync(source)) {
+    return await loadImage(fs.readFileSync(source));
+  }
+  return null;
+}
 
 async function generateBanner(member, type = 'welcome', cfg = {}) {
   const width = 800;
@@ -6,43 +23,38 @@ async function generateBanner(member, type = 'welcome', cfg = {}) {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  const accent = /^#[0-9A-F]{6}$/i.test(cfg.color || '')
-    ? cfg.color
-    : type === 'welcome' ? '#FF5E8E' : '#ED4245';
-
+  // 1. Load server's custom background (uploaded file or URL)
   let drewBg = false;
-  if (cfg.bgUrl) {
-    try {
-      const bg = await loadImage(cfg.bgUrl);
+  try {
+    const bg = await loadBgSafe(cfg.bgSource);
+    if (bg) {
       ctx.drawImage(bg, 0, 0, width, height);
-      ctx.fillStyle = 'rgba(15, 12, 20, 0.42)';
-      ctx.fillRect(0, 0, width, height);
       drewBg = true;
-    } catch (e) {}
+    }
+  } catch (e) {
+    console.error('Background load failed:', e.message);
   }
 
   if (!drewBg) {
     const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, '#0f1016');
-    grad.addColorStop(1, '#1a1c29');
+    grad.addColorStop(0, '#14151f');
+    grad.addColorStop(1, '#23273a');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
   }
 
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-  ctx.roundRect(16, 16, width - 32, height - 32, 20);
-  ctx.stroke();
-
-  const avatarX = 655;
-  const avatarY = height / 2;
-  const radius = 74;
+  // 2. Circular Avatar with White Ring
+  const avatarX = cfg.align === 'right' ? 465 : width / 2;
+  const avatarY = 122;
+  const radius = 76;
+  const accent = /^#[0-9A-F]{6}$/i.test(cfg.color || '')
+    ? cfg.color
+    : type === 'welcome' ? '#43B581' : '#ED4245';
 
   ctx.save();
   ctx.beginPath();
   ctx.arc(avatarX, avatarY, radius + 6, 0, Math.PI * 2);
-  ctx.fillStyle = accent;
+  ctx.fillStyle = '#FFFFFF';
   ctx.fill();
 
   ctx.beginPath();
@@ -50,26 +62,33 @@ async function generateBanner(member, type = 'welcome', cfg = {}) {
   ctx.closePath();
   ctx.clip();
 
-  const avatar = await loadImage(member.user.displayAvatarURL({ extension: 'png', size: 256 }));
+  const avatarRes = await fetch(member.user.displayAvatarURL({ extension: 'png', size: 256 }));
+  const avatar = await loadImage(Buffer.from(await avatarRes.arrayBuffer()));
   ctx.drawImage(avatar, avatarX - radius, avatarY - radius, radius * 2, radius * 2);
   ctx.restore();
 
-  const textX = 550;
-  ctx.textAlign = 'right';
+  // 3. Bold Outlined Koya-Style Text
+  ctx.textAlign = 'center';
+  ctx.lineJoin = 'round';
 
+  const title = type === 'welcome' ? 'WELCOME' : 'GOODBYE';
+  ctx.font = '900 44px sans-serif';
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = '#1A1A1A';
+  ctx.strokeText(title, avatarX, 245);
   ctx.fillStyle = accent;
-  ctx.font = 'bold 22px sans-serif';
-  ctx.fillText(type === 'welcome' ? 'WELCOME' : 'GOODBYE', textX, 115);
+  ctx.fillText(title, avatarX, 245);
 
+  const name = (member.user.username.length > 16
+    ? member.user.username.slice(0, 16) + '...'
+    : member.user.username
+  ).toUpperCase();
+  ctx.font = 'bold 26px sans-serif';
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#1A1A1A';
+  ctx.strokeText(name, avatarX, 282);
   ctx.fillStyle = '#FFFFFF';
-  const name = member.user.username.length > 15 ? member.user.username.slice(0, 15) + '...' : member.user.username;
-  ctx.font = 'bold 42px sans-serif';
-  ctx.fillText(name, textX, 168);
-
-  ctx.fillStyle = '#F2F3F5';
-  ctx.font = '22px sans-serif';
-  const sub = type === 'welcome' ? `Member #${member.guild.memberCount}` : `${member.guild.memberCount} members left`;
-  ctx.fillText(sub, textX, 212);
+  ctx.fillText(name, avatarX, 282);
 
   return canvas.toBuffer('image/png');
 }
