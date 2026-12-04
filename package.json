@@ -1,0 +1,14 @@
+{
+  "name": "aero-bot",
+  "version": "1.0.0",
+  "description": "Aero Koya-Style Welcome & Goodbye Banner Bot",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@napi-rs/canvas": "^0.1.65",
+    "discord.js": "^14.16.3",
+    "express": "^4.21.1"
+  }
+}
