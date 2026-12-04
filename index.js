@@ -14,7 +14,7 @@ const { generateBanner } = require('./banner');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-app.get('/', (req, res) => res.send('Aero Welcome & Goodbye Bot is online!'));
+app.get('/', (req, res) => res.send('Aero Multi-Server Banner Bot is online!'));
 app.listen(PORT, '0.0.0.0', () => console.log(`Keep-alive server running on port ${PORT}`));
 
 const client = new Client({
@@ -25,25 +25,22 @@ const DB_FILE = './aero.json';
 const loadDB = () => (fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : {});
 const saveDB = (data) => fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
 
+const setupOptions = (cmd) =>
+  cmd
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption((o) => o.setName('channel').setDescription('Target channel').addChannelTypes(ChannelType.GuildText).setRequired(true))
+    .addAttachmentOption((o) => o.setName('image').setDescription('Upload banner image directly from gallery').setRequired(false))
+    .addStringOption((o) => o.setName('background_url').setDescription('Or paste a direct image URL').setRequired(false))
+    .addStringOption((o) => o.setName('message').setDescription('Custom message ({user}, {server}, {count})').setRequired(false))
+    .addStringOption((o) => o.setName('color').setDescription('Hex text color e.g. #FF5E8E').setRequired(false))
+    .addStringOption((o) =>
+      o.setName('avatar_position').setDescription('Avatar placement').setRequired(false)
+        .addChoices({ name: 'Center (Default)', value: 'center' }, { name: 'Right (For Left-Side Art)', value: 'right' })
+    );
+
 const commands = [
-  new SlashCommandBuilder()
-    .setName('welcome-setup')
-    .setDescription('Configure Koya-style welcome banners for this server')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addChannelOption((o) => o.setName('channel').setDescription('Welcome channel').addChannelTypes(ChannelType.GuildText).setRequired(true))
-    .addStringOption((o) => o.setName('message').setDescription('Text above banner ({user}, {server}, {count})').setRequired(false))
-    .addStringOption((o) => o.setName('background_url').setDescription('Direct image URL for banner background').setRequired(false))
-    .addStringOption((o) => o.setName('color').setDescription('Hex accent color e.g. #FF5E8E').setRequired(false)),
-
-  new SlashCommandBuilder()
-    .setName('goodbye-setup')
-    .setDescription('Configure Koya-style goodbye banners for this server')
-    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
-    .addChannelOption((o) => o.setName('channel').setDescription('Goodbye channel').addChannelTypes(ChannelType.GuildText).setRequired(true))
-    .addStringOption((o) => o.setName('message').setDescription('Text above banner ({user}, {server}, {count})').setRequired(false))
-    .addStringOption((o) => o.setName('background_url').setDescription('Direct image URL for banner background').setRequired(false))
-    .addStringOption((o) => o.setName('color').setDescription('Hex accent color e.g. #ED4245').setRequired(false)),
-
+  setupOptions(new SlashCommandBuilder().setName('welcome-setup').setDescription('Set up your server’s welcome banner')),
+  setupOptions(new SlashCommandBuilder().setName('goodbye-setup').setDescription('Set up your server’s goodbye banner')),
   new SlashCommandBuilder()
     .setName('test-banner')
     .setDescription('Preview your server’s welcome and goodbye banners')
@@ -89,15 +86,29 @@ client.on('interactionCreate', async (interaction) => {
   if (!db[interaction.guild.id]) db[interaction.guild.id] = {};
 
   if (interaction.commandName === 'welcome-setup' || interaction.commandName === 'goodbye-setup') {
+    await interaction.deferReply({ ephemeral: true });
     const type = interaction.commandName === 'welcome-setup' ? 'welcome' : 'goodbye';
+    const attachment = interaction.options.getAttachment('image');
+    const urlInput = interaction.options.getString('background_url');
+
+    let bgSource = urlInput || db[interaction.guild.id][type]?.bgSource || null;
+    if (attachment) {
+      const res = await fetch(attachment.url);
+      const arrBuf = await res.arrayBuffer();
+      const filePath = `./bg_${interaction.guild.id}_${type}.png`;
+      fs.writeFileSync(filePath, Buffer.from(arrBuf));
+      bgSource = filePath;
+    }
+
     db[interaction.guild.id][type] = {
       channelId: interaction.options.getChannel('channel').id,
+      bgSource,
       message: interaction.options.getString('message') || null,
-      bgUrl: interaction.options.getString('background_url') || null,
       color: interaction.options.getString('color') || null,
+      align: interaction.options.getString('avatar_position') || 'center',
     };
     saveDB(db);
-    return interaction.reply({ content: `✅ **${type.toUpperCase()}** banner configured! Run \`/test-banner\` to preview it.`, ephemeral: true });
+    return interaction.editReply({ content: `✅ **${type.toUpperCase()}** banner saved for **${interaction.guild.name}**! Run \`/test-banner\` to preview.` });
   }
 
   if (interaction.commandName === 'test-banner') {
