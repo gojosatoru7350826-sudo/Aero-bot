@@ -1,96 +1,130 @@
-const { createCanvas, loadImage } = require('@napi-rs/canvas');
+const {
+  Client,
+  GatewayIntentBits,
+  AttachmentBuilder,
+  PermissionFlagsBits,
+  SlashCommandBuilder,
+  ChannelType,
+  REST,
+  Routes,
+} = require('discord.js');
+const express = require('express');
 const fs = require('fs');
+const { generateBanner } = require('./banner');
 
-async function loadBgSafe(source) {
-  if (!source) return null;
-  if (source.startsWith('http://') || source.startsWith('https://')) {
-    const res = await fetch(source, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0' },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const arrayBuffer = await res.arrayBuffer();
-    return await loadImage(Buffer.from(arrayBuffer));
-  }
-  if (fs.existsSync(source)) {
-    return await loadImage(fs.readFileSync(source));
-  }
-  return null;
-}
+const app = express();
+const PORT = process.env.PORT || 3000;
+app.get('/', (req, res) => res.send('Aero Multi-Server Banner Bot is online!'));
+app.listen(PORT, '0.0.0.0', () => console.log(`Keep-alive server running on port ${PORT}`));
 
-async function generateBanner(member, type = 'welcome', cfg = {}) {
-  const width = 800;
-  const height = 320;
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext('2d');
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+});
 
-  // 1. Load server's custom background (uploaded file or URL)
-  let drewBg = false;
-  try {
-    const bg = await loadBgSafe(cfg.bgSource);
-    if (bg) {
-      ctx.drawImage(bg, 0, 0, width, height);
-      drewBg = true;
+const DB_FILE = './aero.json';
+const loadDB = () => (fs.existsSync(DB_FILE) ? JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) : {});
+const saveDB = (data) => fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+
+const setupOptions = (cmd) =>
+  cmd
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addChannelOption((o) => o.setName('channel').setDescription('Target channel').addChannelTypes(ChannelType.GuildText).setRequired(true))
+    .addAttachmentOption((o) => o.setName('image').setDescription('Upload banner image directly from gallery').setRequired(false))
+    .addStringOption((o) => o.setName('background_url').setDescription('Or paste a direct image URL').setRequired(false))
+    .addStringOption((o) => o.setName('message').setDescription('Custom message ({user}, {server}, {count})').setRequired(false))
+    .addStringOption((o) => o.setName('color').setDescription('Hex text color e.g. #FF5E8E').setRequired(false))
+    .addStringOption((o) =>
+      o.setName('avatar_position').setDescription('Avatar placement').setRequired(false)
+        .addChoices({ name: 'Center (Default)', value: 'center' }, { name: 'Right (For Left-Side Art)', value: 'right' })
+    );
+
+const commands = [
+  setupOptions(new SlashCommandBuilder().setName('welcome-setup').setDescription('Set up your server’s welcome banner')),
+  setupOptions(new SlashCommandBuilder().setName('goodbye-setup').setDescription('Set up your server’s goodbye banner')),
+  new SlashCommandBuilder()
+    .setName('test-banner')
+    .setDescription('Preview your server’s welcome and goodbye banners')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+];
+
+client.once('ready', async () => {
+  console.log(`Logged in as ${client.user.tag}`);
+  const rest = new REST({ version: '10' }).setToken(process.env.TOKEN);
+  await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: commands.map((c) => c.toJSON()) }).catch(console.error);
+});
+
+const formatMsg = (tpl, member) =>
+  tpl.replace(/{user}/gi, `${member}`).replace(/{server}/gi, member.guild.name).replace(/{count}/gi, `${member.guild.memberCount}`);
+
+client.on('guildMemberAdd', async (member) => {
+  const cfg = loadDB()[member.guild.id]?.welcome;
+  if (!cfg?.channelId) return;
+  const ch = member.guild.channels.cache.get(cfg.channelId);
+  if (!ch) return;
+
+  const buf = await generateBanner(member, 'welcome', cfg);
+  const file = new AttachmentBuilder(buf, { name: 'welcome.png' });
+  const text = formatMsg(cfg.message || 'Welcome {user} to **{server}**! You are member **#{count}** 🎉', member);
+  ch.send({ content: text, files: [file] }).catch(console.error);
+});
+
+client.on('guildMemberRemove', async (member) => {
+  const cfg = loadDB()[member.guild.id]?.goodbye;
+  if (!cfg?.channelId) return;
+  const ch = member.guild.channels.cache.get(cfg.channelId);
+  if (!ch) return;
+
+  const buf = await generateBanner(member, 'goodbye', cfg);
+  const file = new AttachmentBuilder(buf, { name: 'goodbye.png' });
+  const text = formatMsg(cfg.message || '**{user}** just left **{server}**. We now have **{count}** members.', member);
+  ch.send({ content: text, files: [file] }).catch(console.error);
+});
+
+client.on('interactionCreate', async (interaction) => {
+  if (!interaction.isChatInputCommand() || !interaction.guild) return;
+  const db = loadDB();
+  if (!db[interaction.guild.id]) db[interaction.guild.id] = {};
+
+  if (interaction.commandName === 'welcome-setup' || interaction.commandName === 'goodbye-setup') {
+    await interaction.deferReply({ ephemeral: true });
+    const type = interaction.commandName === 'welcome-setup' ? 'welcome' : 'goodbye';
+    const attachment = interaction.options.getAttachment('image');
+    const urlInput = interaction.options.getString('background_url');
+
+    let bgSource = urlInput || db[interaction.guild.id][type]?.bgSource || null;
+    if (attachment) {
+      const res = await fetch(attachment.url);
+      const arrBuf = await res.arrayBuffer();
+      const filePath = `./bg_${interaction.guild.id}_${type}.png`;
+      fs.writeFileSync(filePath, Buffer.from(arrBuf));
+      bgSource = filePath;
     }
-  } catch (e) {
-    console.error('Background load failed:', e.message);
+
+    db[interaction.guild.id][type] = {
+      channelId: interaction.options.getChannel('channel').id,
+      bgSource,
+      message: interaction.options.getString('message') || null,
+      color: interaction.options.getString('color') || null,
+      align: interaction.options.getString('avatar_position') || 'center',
+    };
+    saveDB(db);
+    return interaction.editReply({ content: `✅ **${type.toUpperCase()}** banner saved for **${interaction.guild.name}**! Run \`/test-banner\` to preview.` });
   }
 
-  if (!drewBg) {
-    const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, '#14151f');
-    grad.addColorStop(1, '#23273a');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
+  if (interaction.commandName === 'test-banner') {
+    await interaction.deferReply({ ephemeral: true });
+    const gCfg = db[interaction.guild.id] || {};
+    const wBuf = await generateBanner(interaction.member, 'welcome', gCfg.welcome || {});
+    const gBuf = await generateBanner(interaction.member, 'goodbye', gCfg.goodbye || {});
+    await interaction.channel.send({
+      content: '**Preview: Welcome & Goodbye Banners**',
+      files: [
+        new AttachmentBuilder(wBuf, { name: 'welcome-preview.png' }),
+        new AttachmentBuilder(gBuf, { name: 'goodbye-preview.png' }),
+      ],
+    });
+    return interaction.editReply({ content: '✅ Sent banner previews!' });
   }
+});
 
-  // 2. Circular Avatar with White Ring
-  const avatarX = cfg.align === 'right' ? 465 : width / 2;
-  const avatarY = 122;
-  const radius = 76;
-  const accent = /^#[0-9A-F]{6}$/i.test(cfg.color || '')
-    ? cfg.color
-    : type === 'welcome' ? '#43B581' : '#ED4245';
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(avatarX, avatarY, radius + 6, 0, Math.PI * 2);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(avatarX, avatarY, radius, 0, Math.PI * 2);
-  ctx.closePath();
-  ctx.clip();
-
-  const avatarRes = await fetch(member.user.displayAvatarURL({ extension: 'png', size: 256 }));
-  const avatar = await loadImage(Buffer.from(await avatarRes.arrayBuffer()));
-  ctx.drawImage(avatar, avatarX - radius, avatarY - radius, radius * 2, radius * 2);
-  ctx.restore();
-
-  // 3. Bold Outlined Koya-Style Text
-  ctx.textAlign = 'center';
-  ctx.lineJoin = 'round';
-
-  const title = type === 'welcome' ? 'WELCOME' : 'GOODBYE';
-  ctx.font = '900 44px sans-serif';
-  ctx.lineWidth = 8;
-  ctx.strokeStyle = '#1A1A1A';
-  ctx.strokeText(title, avatarX, 245);
-  ctx.fillStyle = accent;
-  ctx.fillText(title, avatarX, 245);
-
-  const name = (member.user.username.length > 16
-    ? member.user.username.slice(0, 16) + '...'
-    : member.user.username
-  ).toUpperCase();
-  ctx.font = 'bold 26px sans-serif';
-  ctx.lineWidth = 6;
-  ctx.strokeStyle = '#1A1A1A';
-  ctx.strokeText(name, avatarX, 282);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(name, avatarX, 282);
-
-  return canvas.toBuffer('image/png');
-}
-
-module.exports = { generateBanner };
+client.login(process.env.TOKEN).catch((err) => console.error('Discord login error:', err));
